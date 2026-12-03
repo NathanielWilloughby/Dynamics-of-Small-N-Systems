@@ -24,7 +24,7 @@ PROGRAM n_body_master
     ! 2 - Figure of eight test (assumes n=3)
     ! If any integer that is not listed above is used, the program will default to the Plummer sphere setup
     DO i=1,nsims
-        CALL n_body_simulation(3, 3, 2, tunit, vunit)
+        CALL n_body_simulation(10, 3, 1, tunit, vunit)
     END DO
 
 END PROGRAM n_body_master
@@ -47,6 +47,111 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
     REAL(dp) :: dr(1:ndims), dv(1:ndims), rcrossv(1:ndims)
     REAL(dp) :: Ek, Ep, E0, E, Eerr, Ebin, virRat, mTot, mbin, Lbin2
     REAL(dp) :: dist, dist2, vmag2, amag2, jmag2, smag2, cmag2, closestDist, exponent
+
+    ! Variable Definitions (multi-line definitions have blank lines above and below them for ease of reading):
+    ! n - number of objects
+    ! ndims - number of dimensions (should pretty much always be 3 but I haven't hardcoded it just in case something else is desired)
+    ! initialConditions - an integer specifying which setup subroutine should be used (see n_body_master for more information)
+    ! tunit - N-body time unit in Myr
+    ! vunit - N-body velocity unit in km/s
+    ! dtAllowedMultipliers - array storing all of the allowed timestep length multipliers in ascending order
+    ! doThisObject - 2D array that stores true/false values depending on whether each object is on a given timestep length
+
+    ! i, j, k - iteration variables. i is generally used for looping over objects, but it can also be used for looping over timestep lengths. j is generally used
+    ! for looping over pairs of objects, but it can also be used for individual objects when i is being used for timestep lengths. k is always used for looping over
+    ! dimensions
+
+    ! timestepNum - tracks the current timestep number, used for debugging and checking whether timesteps synchronise (allowing file outputs, timestep length increases and
+    ! checking which timestep lengths need to be considered on each timestep). The first timestep has timestepNum=0
+
+    ! maxPower - maximum power of 2 used for timestep multipliers. The multipliers range from 2^-maxPower to 2^maxPower
+    ! nPossibleTImestepLengths - number of possible timestep lengths, equal to (2*maxPower)+1
+
+    ! sync - number of timesteps of the shortest possible length per single longest-length timestep, used for checking whether file outputs are allowed on a given timestep,
+    ! and factors of sync are also used to check whether a given timestep length should be considered on any given timestep
+
+    ! encounters - 2D array storing true/false values depending on whether a given pair of objects is currently in a close encounter. Note that around half of this array
+    ! is redundant as it is symmetrical. I am leaving it as an nxn array for ease of coding but the bottom left side of the array will always store false values as these
+    ! pairs of objects would have already been checked when considering the other side of the array, so checking them again is redundant. The values on the
+    ! bottom left - top right diagonal will also always be false as an object will not be in an encounter with itself
+
+    ! twopi - 2*pi
+    ! threehalves - 3/2
+    ! reciplog2 - 1/log(2), where here log is the base 10 logarithm
+
+    ! tLim - time limit for the simulation. The simulation should stop at the first fully synchronised timestep after the condition t>tLim is reached, unless the
+    ! energy error becomes too large before that point
+
+    ! tWrite - interval between file writes. File writes should occur at the first fully synchronised timestep after the condition tcount>tWrite is reached, after which
+    ! tWrite is subtracted from tcount
+
+    ! eta - accuracy parameter which scales the optimal timestep length for each object
+    ! EerrLim - maximum allowed energy error
+    ! desiredVirRat - desired virial ratio - may make this a parameter for this subroutine in the future
+    ! closeThreshold - maximum distance between two objects for something to be considered a "close encounter"
+    ! dtBase - base (unmultiplied) timestep length
+    ! t - current simulation time
+    ! tcount - time since previous file write (not exactly, as file writes are followed by tcount=tcount=-tWrite, rather than tcount=0._dp)
+    ! dtMin - minimum possible timestep length, equal to dtBase * 2^-maxPower
+
+    ! timestepMultipliers - timestep length multiplier for each object. This is needed despite essentially the same information being stored in doThisObject
+    ! because the timestep subroutine only takes one row of doThisObject as this is how I initially coded it
+
+    ! timeSinceLast - time since the last timestep on which each object had its position and velocity updated
+    ! dtOpt - optimal timestep length for a given object. Not an array as it is no longer needed for a given object after it has been assigned an allowed timestep length
+
+    ! trialdt - optimal allowed timestep length for a given object stored temporarily while checking if a move to this timestep length is permitted. I may combine dtOpt
+    ! and trialdt into one variable in the future as there is no reason for them to be separate values (dtOpt is no longer needed after trialdt has been calculated), but
+    ! this would require me to modify the timestep_length subroutine so I am leaving it as is for now
+
+    ! m - mass of each object
+    ! pos - position of each object at the start of its most recent timestep
+    ! vel - velocity of each object at the start of its most recent timestep
+    ! acc - acceleration of each object
+    ! jrk - jerk of each object
+    ! snp - snap of each object
+    ! crk - crackle of each object
+    ! endPos - position of each object at the end of its most recent timestep
+    ! endVel - velocity of each object at the end of its most recent timestep
+    ! comPos - center of mass
+    ! comVel - center of velocity
+    ! accPred - acceleration of each object at its predicted position and velocity at the end of its most recent timestep before snap and crackle are considered
+    ! jrkPred - jerk of each object at its predicted position and velocity at the end of its most recent timestep before snap and crackle are considered
+    ! origDists - distance of each object from the origin
+    ! vmags - velocity magnitude of each object
+    ! closest - ID (index in pos array) of the closest other object to each object, followed by the distance to this object
+    ! ecc - eccentricity of a given binary system or parabolic encounter
+    ! sma - semi-major axes of the components of a given binary system (set to zero for parabolic encounters so that they are obvious in the outputs)
+    ! period - period of a given binary system (set to zero for parabolic encounters so that they are obvious in the output)
+    ! dr - displacement vector between two positions. This could be the positions of two objects or the start- and end-of-timestep positions of a single object
+    ! dv - difference between two velocity vectors. This could be the velocities of two objects or the start- and end-of-timestep velocities of a single object
+    ! rcrossv - dr x dv for a given binary or encounter
+    ! Ek - kinetic energy
+    ! Ep - potential energy
+    ! E0 - initial total energy
+    ! E - total energy at a given time
+    ! Eerr - energy error, which is the fractional difference between the current and initial total energies
+    ! Ebin - energy of a given binary or encounter
+    ! virRat - virial ratio
+    ! mTot - total mass in the simulation
+    ! mbin - total mass of a given binary or encounter
+    ! Lbin2 - angular momentum squared for a given binary or encounter
+    ! dist - distance between 2 objects
+    ! dist2 - distance squared between 2 objects
+    ! vmag2 - velocity magnitude squared
+    ! amag2 - acceleration magnitude squared
+    ! jmag2 - jerk magnitude squared
+    ! smag2 - snap magnitude squared
+    ! cmag2 - crackle magnitude squared
+
+    ! closestDist - keeps track of the closest distance to a given object for all objects checked so far on a given timestep. This can probably be replaced with
+    ! closest(2,i) to be honest, will think about making this change in the future
+
+    ! exponent - the x in dt = dtBase * 2^x, used in filling the doThisObject array
+
+
+    
+
     
     OPEN(7, file='xpositions.txt', status='replace')
     OPEN(8, file='ypositions.txt', status='replace')
@@ -64,10 +169,10 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
     tLim = 1.e2_dp / tunit
     tWrite = 1.e-1_dp / tunit
     eta = 1.e-6_dp
-    EerrLim = 1.e-3_dp
+    EerrLim = 1.e-5_dp
     desiredVirRat = 1._dp
-    closeThreshold = 1.e-3_dp
-    dtBase = 1.e-5_dp ! Hardcoded for now, but I may make it able to change based on the initial conditions at some point. It should NOT change for a given simulation
+    closeThreshold = 1.e-1_dp
+    dtBase = 1.e-6_dp ! Hardcoded for now, but I may make it able to change based on the initial conditions at some point. It should NOT change for a given simulation
                       ! while the simulation is running
     maxPower = 8
 
@@ -76,6 +181,7 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
     threehalves = 3._dp/2._dp
     nPossibleTimestepLengths = 1 + (2 * maxPower)
     sync = (2**maxPower)**2
+    reciplog2 = 1._dp / LOG(2._dp)
 
     ! Setting up doThisObject
     ALLOCATE(doThisObject(1:n, 1:nPossibleTimestepLengths))
@@ -305,7 +411,6 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
                                                                     ! in the doThisObject array
         END DO
 
-
         DO i=1,nPossibleTimestepLengths
             IF (MODULO(timestepNum, (sync / (2**(i-1)))) == 0) THEN
                 ! The above condition means that a longer timestep of a given length synchronises with the shortest possible timestep length on this timestep.
@@ -314,8 +419,8 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
                 ! IF statement will always be true
                 DO j=1,n 
                     IF (doThisObject(j,(nPossibleTimestepLengths + 1 - i))) THEN
-                        ! numPossibleTimestepLengths + 1 - i means that for i=1, doThisObject(j,i), which corresponds to the longest possible timestep length, will
-                        ! be considered
+                        ! numPossibleTimestepLengths + 1 - i means that for i=1, doThisObject(j,nPossibleTimestepLengths), which corresponds to the longest possible 
+                        ! timestep length, will be considered
 
                         ! endPos and endVel are the arrays that are actually updated by the timestep subroutine. The start-of-timestep values (which will be the values
                         ! stored in endPos and endVel before they are updated - as the unupdated values are those from the end of the previous timestep)
@@ -386,7 +491,6 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
                     ! timestepNum+1 will mean that objects only move up to a longer timestep if the target and current timestep lengths synchronise at the start of
                     ! the next shortest possible timestep, which is what I want to be the case (this comment is here so that I don't forget about this and panic
                     ! about it in the future)
-                    
                     timestepMultipliers(i) = trialdt
                 END IF
             END IF
@@ -673,15 +777,21 @@ SUBROUTINE timestep(n, ndims, m, pos, vel, acc, jrk, snp, crk, endPos, endVel, a
         ELSE
             IF ((dtBase * timestepMultipliers(i)) < dt) THEN
                 ! Short-timestep objects - no need to interpolate anything as the current timestep does not begin during one of their timesteps
-                ! Just set interPos and interVel to endPos and endVel respectively. Due to the timestep lengths being handled in descending order, these objects will not
-                ! have had their positions updated yet and pos and vel will not have been set to the correct values for the start of the current timestep.
-                ! Instead, endPos and endVel will contain the positions and velocities at the start of the current timestep (as they store the values for the end of the
-                ! previous timestep for that object)
+                ! Just set interPos and interVel to endPos and endVel respectively. Due to the timestep lengths being handled in descending order, these objects will 
+                ! not have had their positions updated yet so pos and vel will not have been set to the correct values for the start of the current timestep.
+                ! Instead, endPos and endVel will contain the positions and velocities at the start of the current timestep (as they store the values for the end 
+                ! of the previous timestep for that object)
+                ! Since endPos and endVel are set to be equal to pos and vel at the start of the first timestep, this IF statement also works as intended
+                ! for the first timestep
                 interPos(:,i) = endPos(:,i)
                 interVel(:,i) = endVel(:,i)
             ELSE
                 ! Long-timestep objects, need to interpolate. In this case pos and vel store the positions and velocities of the relevant objects at the start
                 ! of the previous timestep on which they were updated, while endPos and endVel store the values at the end of that timestep
+                ! If a given long-timestep object also has its position and velocity updated on this specific timestep, it will have already been updated due to the
+                ! timestep lengths being handled in descending order. This means that pos, vel, endPos and endVel store the start-of-timestep positions and velocities
+                ! and end-of-timestep positions and velocities respectively. However, timeSinceLast(i) will be 0._dp in these specific cases, so interPos and interVel
+                ! will be equal to pos and vel (which they should be for the case mentioned)
                 dtFrac = timeSinceLast(i) / (dtBase * timestepMultipliers(i))
                 dr(:) = endPos(:,i) - pos(:,i) ! Here dr and dv are the end-of-timestep values minus the start-of-timestep values, rather than the difference between
                                                ! the values for a pair of objects
@@ -722,8 +832,8 @@ SUBROUTINE timestep(n, ndims, m, pos, vel, acc, jrk, snp, crk, endPos, endVel, a
     DO i=1,n 
         IF (doThisObject(i)) THEN
             interPos(:,i) = interPos(:,i) + (interVel(:,i) * dt) + (0.5_dp * acc(:,i) * dt2) + (recip6 * jrk(:,i) * dt3)
-            interVel(:,i) = interVel(:,i) + (acc(:,i) * dt) + (0.5_dp * jrk(:,i) * dt2) ! Velocity MUST be updated AFTER position, as updating the position requires the
-                                                                                        ! start-of-timestep velocity
+            interVel(:,i) = interVel(:,i) + (acc(:,i) * dt) + (0.5_dp * jrk(:,i) * dt2) ! Velocity MUST be updated AFTER position, as updating the position requires
+                                                                                        ! the start-of-timestep velocity
         END IF
     END DO
 
@@ -756,8 +866,8 @@ SUBROUTINE timestep(n, ndims, m, pos, vel, acc, jrk, snp, crk, endPos, endVel, a
 
     ! Snaps and crackles
     ! For objects other than the ones that are being updated on this timestep, accPred and jrkPred will contain accelerations and jerks at predicted positions and
-    ! velocities at the end of their most recent timestep. No idea if this is correct (or if I need to use different values of dt for them maybe), will ask Simon when I
-    ! next meet with him
+    ! velocities at the end of their most recent timestep. No idea if this is correct (or if I need to use different values of dt for them maybe), will ask Simon
+    ! when I next meet with him
     DO i=1,n 
         IF (doThisObject(i)) THEN
             snp(:,i) = 0._dp
@@ -772,9 +882,9 @@ SUBROUTINE timestep(n, ndims, m, pos, vel, acc, jrk, snp, crk, endPos, endVel, a
     END DO
 
     ! Position and velocity corrections. This COULD be included in the previous DO loop after cycling through all j's for a given i as the snap/crackle
-    ! calculations in the actual loop do not involve the predicted positions/velocities of the relevant objects (the contributions of the predicted positions/velocities
-    ! are contained within accPred and jrkPred, which were calculated beforehand). Updating the positions and velocities during the same DO loop as
-    ! the snaps and crackles are esimated shouldn't affect the snap and crackle estimations, and won't have any effect on the calculated positions and velocities
+    ! calculations in the actual loop do not involve the predicted positions/velocities of the relevant objects (the contributions of the predicted
+    ! positions/velocities are contained within accPred and jrkPred, which were calculated beforehand). Updating the positions and velocities during the same DO loop
+    ! as the snaps and crackles are esimated shouldn't affect the snap and crackle estimations, and won't have any effect on the calculated positions and velocities
     ! as long as they are updated AFTER cycling through all j's for a given i. I have decided against putting them in the same DO loop
     ! in order to make the code easier to follow
     DO i=1,n
