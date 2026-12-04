@@ -38,7 +38,7 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
     REAL(dp), ALLOCATABLE, DIMENSION(:) :: dtAllowedMultipliers
     LOGICAL, ALLOCATABLE, DIMENSION(:,:) :: doThisObject
     INTEGER :: i, j, k, timestepNum, maxPower, nPossibleTimestepLengths, sync
-    LOGICAL :: encounters(1:n, 1:n)
+    LOGICAL :: encounters(1:n, 1:n), occupied
     REAL(dp) :: twopi, threehalves, reciplog2, tLim, tWrite, eta, EerrLim, desiredVirRat, closeThreshold, dtBase
     REAL(dp) :: t, tcount, dtMin, timestepMultipliers(1:n), timeSinceLast(1:n), dtOpt, trialdt
     REAL(dp) :: m(1:n), pos(1:ndims, 1:n), vel(1:ndims, 1:n), acc(1:ndims, 1:n), jrk(1:ndims, 1:n), snp(1:ndims, 1:n), crk(1:ndims, 1:n)
@@ -75,6 +75,7 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
     ! pairs of objects would have already been checked when considering the other side of the array, so checking them again is redundant. The values on the
     ! bottom left - top right diagonal will also always be false as an object will not be in an encounter with itself
 
+    ! occupied - a logical value indicating whether any objects are on the timestep length currently being considered
     ! twopi - 2*pi
     ! threehalves - 3/2
     ! reciplog2 - 1/log(2), where here log is the base 10 logarithm
@@ -166,15 +167,15 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
     OPEN(17, file='binary_properties.txt', status='replace') ! Format is "object i, object j, eccentricity, semi-major axis i, semi-major axis j, period, time"
     
     ! Adjustable values (can be changed)
-    tLim = 1.e2_dp / tunit
+    tLim = 2.e1_dp / tunit
     tWrite = 1.e-1_dp / tunit
     eta = 1.e-6_dp
     EerrLim = 1.e-5_dp
     desiredVirRat = 1._dp
     closeThreshold = 1.e-1_dp
-    dtBase = 1.e-6_dp ! Hardcoded for now, but I may make it able to change based on the initial conditions at some point. It should NOT change for a given simulation
+    dtBase = 1.e-8_dp ! Hardcoded for now, but I may make it able to change based on the initial conditions at some point. It should NOT change for a given simulation
                       ! while the simulation is running
-    maxPower = 8
+    maxPower = 9
 
     ! Constants (do not change these)
     twopi = 8._dp * ATAN(1._dp)
@@ -417,6 +418,10 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
                 ! Objects with the given longer timestep length will have their positions and velocities updated.
                 ! Note that the case where i=numPossibleTimestepLengths corresponds to the shortest possible timestep length, and so the condition in the above
                 ! IF statement will always be true
+                occupied = .false. ! By default, assume that there is not an object on this timestep length. If an object IS on this timestep length, then occupied
+                                   ! will be set to true and the timestep subroutine will be called. Occupied can either be reset to false within this IF statement
+                                   ! or outside of it. Setting it to false within the IF statement probably marginally speeds up the code (would not be a significant
+                                   ! speed increase though as it will just be cutting out making changes to a single variable a few times every timestep)
                 DO j=1,n 
                     IF (doThisObject(j,(nPossibleTimestepLengths + 1 - i))) THEN
                         ! numPossibleTimestepLengths + 1 - i means that for i=1, doThisObject(j,nPossibleTimestepLengths), which corresponds to the longest possible 
@@ -432,12 +437,16 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
                         timeSinceLast(j) = 0._dp ! Setting this to zero here as the value in timeSinceLast(j) is not needed when object j is having its
                                                  ! position and velocity updated by the timestep subroutine. Setting to zero here therefore avoids having a
                                                  ! separate DO loop after calling the timestep subroutine to reset timeSinceLast to zero for the objects that were updated
+
+                        occupied = .true. ! There IS an object on this timestep length, so the timestep subroutine should be called
                     END IF
                 END DO
 
-                CALL timestep(n, ndims, m, pos, vel, acc, jrk, snp, crk, endPos, endVel, accPred, jrkPred, &
-                (dtBase * dtAllowedMultipliers(nPossibleTimestepLengths + 1 - i)), dtBase, doThisObject(:,(nPossibleTimestepLengths + 1 -i)), timestepMultipliers, &
-                timeSinceLast)
+                IF (occupied) THEN ! If there are no objects on this timestep length, there is no point calling the timestep subroutine
+                    CALL timestep(n, ndims, m, pos, vel, acc, jrk, snp, crk, endPos, endVel, accPred, jrkPred, &
+                    (dtBase * dtAllowedMultipliers(nPossibleTimestepLengths + 1 - i)), dtBase, doThisObject(:,(nPossibleTimestepLengths + 1 -i)), timestepMultipliers, &
+                    timeSinceLast)
+                END IF
             END IF
         END DO
 
