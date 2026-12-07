@@ -173,9 +173,9 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
     EerrLim = 1.e-5_dp
     desiredVirRat = 1._dp
     closeThreshold = 1.e-1_dp
-    dtBase = 1.e-8_dp ! Hardcoded for now, but I may make it able to change based on the initial conditions at some point. It should NOT change for a given simulation
+    dtBase = 1.e-7_dp ! Hardcoded for now, but I may make it able to change based on the initial conditions at some point. It should NOT change for a given simulation
                       ! while the simulation is running
-    maxPower = 9
+    maxPower = 8
 
     ! Constants (do not change these)
     twopi = 8._dp * ATAN(1._dp)
@@ -477,29 +477,35 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
             CALL timestep_length(nPossibleTimestepLengths, dtBase, dtAllowedMultipliers, dtOpt, trialdt)
 
             IF (trialdt < timestepMultipliers(i)) THEN
-                ! Moving to a shorter timestep is always allowed as they will always synchronise with a given object's current timestep length
-                timestepMultipliers(i) = trialdt
+                ! Timestep length changes can only occur when the current and target timestep lengths have timesteps that start at the beginning of the next timestep
+                ! Due to the consistent ratio between each timestep length, if a given timestep length has a timestep that starts at a given point, all shorter timestep
+                ! lengths will also have a timestep that starts at that same point. This means that as long as the current timestep length synchronises with the shortest
+                ! possible timestep length, then a move to a shorter timestep length is allowed as the target timestep length will also synchronise
+                ! The synchronisation check needs to be slightly different when moving to a longer timestep (see the ELSE IF part of this IF statement)
+
+                IF (MODULO((timestepNum+1), INT(timestepMultipliers(i) * (2**maxPower))) == 0) THEN
+                    ! The above condition checks whether the current timestep length and the shortest possible timestep length synchronise at the start
+                    ! of the next timestep (hence the timestepNum+1). The number of shortest possible timestep lengths per current timestep length is just
+                    ! the ratio between their multipliers, which is timestepMultipliers(i)/2^-maxPower, which is equivalent to timestepMultipliers(i) * 2^maxPower.
+                    ! The value of timestepMultipliers(i) * 2^maxPower is always an integer by definition, but will not be stored as an integer and so the conversion
+                    ! is included in the IF statement condition
+
+                    timestepMultipliers(i) = trialdt
+                END IF
+
             ELSE IF (trialdt > timestepMultipliers(i)) THEN
                 ! Not using an ELSE statement because I don't the following to happen if trialdt==timestepMultipliers(i). When that is the case, no change will be made
                 ! to timestepMultipliers(i) regardless
 
-                ! Moving to a longer timestep is only allowed when the target timestep length synchronises with the current timestep length for that object at the start of
-                ! the next timestep
-                ! Due to the way that the timestep multipliers have been defined (they have consistent multiplication factors between them), if the shortest possible
-                ! timestep length synchronises with the target timestep length, then the current timestep length will also synchronise (this is actually
-                ! the case if any timestep length that is shorter than the current one synchronises with the target timestep length). This means that the code can just
-                ! check whether the target timestep length synchronises with the shortest possible timestep length, preventing me from having to work out how to check
-                ! whether two arbitrary timestep lengths synchronise
+                ! When moving to a longer timestep length, the target timestep length will not necessarily synchronise with the current timestep length whenever the
+                ! current timestep length synchronises with the shortest possible timestep length. However, the current and target timestep lengths will always
+                ! synchronise whenever the target timestep length synchronises with the shortest possible timestep length, so instead the code checks for synchronisation
+                ! in this way instead
 
                 IF (MODULO((timestepNum+1), INT((trialdt * (2**maxPower)))) == 0) THEN
-                    ! The above condition checks whether the target timestep length and the shortest possible timestep length synchronise at the start
-                    ! of the next timestep (hence the timestepNum+1). The number of shortest possible timestep lengths per target timestep length is just
-                    ! the ratio between their multipliers, which is trialdt/2^-maxPower, which is equivalent to trialdt * 2^maxPower. The value of trialdt * 2^maxPower
-                    ! is always an integer by definition, but will not be stored as an integer and so the conversion is included in the IF statement condition
+                    ! This is similar to the check made in the case where trialdt < timestepMultipliers(i), but with the target timestep length used instead of the
+                    ! current timestep length
 
-                    ! timestepNum+1 will mean that objects only move up to a longer timestep if the target and current timestep lengths synchronise at the start of
-                    ! the next shortest possible timestep, which is what I want to be the case (this comment is here so that I don't forget about this and panic
-                    ! about it in the future)
                     timestepMultipliers(i) = trialdt
                 END IF
             END IF
