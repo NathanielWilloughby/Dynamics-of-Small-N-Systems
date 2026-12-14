@@ -35,12 +35,12 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
     INTEGER, PARAMETER :: dp = SELECTED_REAL_KIND(15, 307)
     INTEGER, INTENT(IN) :: n, ndims, initialConditions
     REAL(dp), INTENT(IN) :: tunit, vunit
-    INTEGER :: i, j, k, count, encounters(1:n, 1:n)
+    INTEGER :: i, j, k, count
     REAL(dp) :: t, tcount, tLim, tWrite, dtOpt(1:n), dt, dt2, dt3, dt4, dt5, recipdt2, recipdt3, recip6, recip24, recip120, E, E0, Ek, Ep, Eerr, EerrLim, Ebin, Lbin2
     REAL(dp) :: dist, dist2, dist3, dist5, dr(1:ndims), dv(1:ndims), vmag2, amag2, jmag2, smag2, cmag2, vdotr, rcrossv(1:ndims), mTot, m(1:n), comPos(1:ndims)
     REAL(dp) :: comVel(1:ndims), pos(1:ndims, 1:n), vel(1:ndims, 1:n), acc(1:ndims, 1:n), jrk(1:ndims, 1:n), snp(1:ndims, 1:n), crk(1:ndims, 1:n)
     REAL(dp) :: accPred(1:ndims, 1:n), jrkPred(1:ndims, 1:n), eta, origDists(1:n), vmags(1:n), closest(1:2, 1:n), closestDist, closeThreshold
-    REAL(dp) :: desiredVirRat, virRat, ecc, period, sma(1:2), mbin, twopi, threehalves
+    REAL(dp) :: desiredVirRat, virRat, ecc, period, sma, mbin, twopi, threehalves
     !REAL(dp) :: setupTime, time1, time2, advanceTot, energyTot, time3, time4, accTot, predicTot, accPredTot, snpTot, updTot, optTot ! All used for checking runtime
 
     ! Variable definitions:
@@ -53,8 +53,6 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
     ! j - iteration variable used when looping over pairs of objects
     ! k - iteration variable used when looping over dimensions
     ! count - debug variable that tracks the current timestep number
-    ! encounters - 2D array in which every entry corresponds to a pair of objects. Stores a 1 if these objects are currently in a close encounter, stores a zero otherwise
-    ! Note that around half of the encounters array is redundant as it will be symmetrical, but I am leaving it as an n x n array for ease of coding
     ! t - current simulation time
     ! tcount - time since previous file write (not exactly, since file writes are followed by tcount = tcount - tWrite rather than tcount = 0.)
     ! tLim - simulation time limit
@@ -105,7 +103,7 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
     ! virRat - actual virial ratio (at t=0 before the velocities are scaled to make the actual virial ratio equal to the desired virial ratio)
     ! ecc - eccentricity of a given binary system or parabolic encounter
     ! period - period of a given binary system or parabolic encounter (in which case it will be set to zero to easily identify it in the output files)
-    ! sma - semi-major axis of each of the components of a given binary system or parabolic close encounter (in which case they will be set to zero)
+    ! sma - semi-major axis of a given binary system or parabolic close encounter (in which case it will be set to zero)
     ! mbin - total mass of a given encounter, binary or otherwise
     ! twopi - 2 * pi
     ! threehalves - 3/2
@@ -126,7 +124,7 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
     OPEN(15, file='closest_objects.txt', status='replace')
     OPEN(16, file='energy_error.txt', status='replace')
     OPEN(17, file='close_encounters.txt', status='replace') ! Format of this will be "object i, object j, distance, time"
-    OPEN(18, file='binary_properties.txt', status='replace') ! Format of this will be "object i, object j, eccentricity, semi-major axes of the components, period, time"
+    OPEN(18, file='binary_properties.txt', status='replace') ! Format of this will be "object i, object j, eccentricity, distance, semi-major axis, period, time
 
 
 
@@ -204,7 +202,6 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
     ! It is fine to recalculate these values fully as it doesn't take too much time and is easier to code this way
     Ek = 0._dp 
     Ep = 0._dp 
-    encounters = 0 ! The following code assumes this is the case before it is run
     DO i=1,n
         vmag2 = 0._dp ! Need to reset to zero for each new i
         DO k=1,ndims
@@ -221,13 +218,7 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
                 dist2 = dist2 + ((pos(k,i) - pos(k,j))**2)
             END DO
             dist = SQRT(dist2)
-            Ep = Ep - ((m(i) * m(j)) / dist)
-
-            ! Checking for a close encounter - this fits nicely into the energy calculation as it would also ideally avoid double-counting pairs of objects
-            IF (dist <= closeThreshold) THEN
-                encounters(i,j) = 1
-                WRITE(17,*) i, j, dist, t*tunit
-            END IF ! Don't need to check whether the two objects are already in an encounter here as this runs at t=0, meaning everything in encounters will be zero anyway   
+            Ep = Ep - ((m(i) * m(j)) / dist)   
         END DO
     END DO
 
@@ -267,59 +258,57 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
     ! Checking for binaries and generating some file outputs if the binary is bound (total energy of binary is negative)
     DO i=1,n-1
         DO j=i+1,n
-            IF (encounters(i,j)==1) THEN
+            dist2 = 0._dp
+            DO k=1,ndims
+                dist2 = dist2 + ((pos(k,i) - pos(k,j))**2)
+            END DO
+            dist = SQRT(dist2)
+            IF (dist <= closeThreshold) THEN
+                ! We have a close encounter - worth checking whether it is bound
                 Ebin = 0._dp
-                mbin = m(i) + m(j)
-
-                ! Contribution to binary energy by KE of object i
+                    
+                ! KE of objects i and j
                 vmag2 = 0._dp
                 DO k=1,ndims
                     vmag2 = vmag2 + (vel(k,i)**2)
                 END DO
-                Ebin = Ebin + (0.5 * m(i) * vmag2)
+                Ebin = Ebin + (m(i) * vmag2) ! Multiply by 1/2 after KE of object j has been calculated
 
-                ! Contribution to binary energy by KE of object j
                 vmag2 = 0._dp
                 DO k=1,ndims
                     vmag2 = vmag2 + (vel(k,j)**2)
                 END DO
-                Ebin = Ebin + (0.5 * m(j) * vmag2)
+                Ebin = Ebin + (m(j) * vmag2)
+                Ebin = Ebin * 0.5_dp ! Can multiply by 1/2 here because Ebin only contains KE terms at this point, which have a prefactor of 1/2
 
-                ! Contribution to binary energy by GPE
-                dist2 = 0._dp
-                DO k=1,ndims
-                    dist2 = dist2 + ((pos(k,i) - pos(k,j))**2)
-                END DO
-                dist = SQRT(dist2)
+                ! Potential energy
                 Ebin = Ebin - ((m(i) * m(j)) / dist)
 
                 IF (Ebin <= 0._dp) THEN
-                    ! System is either a parabolic encounter (E=0), or is a bound binary (E<0)
-                    dr(:) = pos(:,i) - pos(:,j) ! Needed for angular momentum
-                    dv(:) = vel(:,i) - vel(:,j) ! Needed for angular momentum
+                    ! Bound - probably a binary
 
-                    rcrossv(1) = (dr(2) * dv(3)) - (dr(3) * dv(2))
-                    rcrossv(2) = (dr(3) * dv(1)) - (dr(1) * dv(3))
-                    rcrossv(3) = (dr(1) * dv(2)) - (dr(2) * dv(1))
-
+                    rcrossv(1) = ((pos(2,i) - pos(2,j)) * (vel(3,i) - vel(3,j))) - ((pos(3,i) - pos(3,j)) * (vel(2,i) - vel(2,j)))
+                    rcrossv(2) = ((pos(3,i) - pos(3,j)) * (vel(1,i) - vel(1,j))) - ((pos(1,i) - pos(1,j)) * (vel(3,i) - vel(3,j)))
+                    rcrossv(3) = ((pos(1,i) - pos(1,j)) * (vel(2,i) - vel(2,j))) - ((pos(2,i) - pos(2,j)) * (vel(1,i) - vel(1,j)))
+                        
                     Lbin2 = 0._dp
+                    mbin = m(i) + m(j)
                     DO k=1,ndims
                         Lbin2 = Lbin2 + (((m(i) * m(j) * rcrossv(k)) / mbin)**2)
                     END DO
-                    ecc = SQRT(1._dp + ((2._dp * mbin * Lbin2 * Ebin) / ((m(i)**3) * (m(j)**3))))
+                    ecc = SQRT(1._dp + ((2._dp * mbin * Lbin2 * Ebin) / ((m(i) * m(j))**3)))
                     IF (Ebin == 0._dp) THEN
-                        ! Setting orbital parameters to zero to make them obvious in the output files
-                        sma(1) = 0._dp 
-                        sma(2) = sma(1)
-                        period = sma(1)
+                        ! Setting other orbital parameters to zero for parabolic encounters to make them obvious in the output files
+                        sma = 0._dp
+                        period = 0._dp
                     ELSE
-                        sma(1) = -1._dp * ((m(i) * (m(j)**2)) / (2._dp * mbin * Ebin))
-                        sma(2) = -1._dp * (((m(i)**2) * m(j)) / (2._dp * mbin * Ebin))
+                        sma = -1._dp * ((m(i) * (m(j)**2)) / (2._dp * mbin * Ebin))
                         period = (twopi / SQRT(mbin)) * ((-1._dp * ((m(i) * m(j)) / (2._dp * Ebin)))**threehalves)
                     END IF
 
-                    WRITE(18,*) i, j, ecc, sma(1), sma(2), period*tunit, t*tunit
-                END IF
+                    WRITE(18,*) i, j, ecc, dist, sma, period*tunit, 0._dp ! 0 at the end because time has not yet been initialised, but it should be zero here
+
+                END IF                                                               
             END IF
         END DO
     END DO
@@ -517,6 +506,64 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
         !advanceTot = advanceTot + (time2-time1)
         !CALL cpu_time(time1)
         
+        ! Checking for binaries - should be done every timestep rather than just whenever file writes occur
+        DO i=1,n-1
+            DO j=i+1,n
+                dist2 = 0._dp
+                DO k=1,ndims
+                    dist2 = dist2 + ((pos(k,i) - pos(k,j))**2)
+                END DO
+                dist = SQRT(dist2)
+                IF (dist <= closeThreshold) THEN
+                    ! We have a close encounter - worth checking whether it is bound
+                    Ebin = 0._dp
+                    
+                    ! KE of objects i and j
+                    vmag2 = 0._dp
+                    DO k=1,ndims
+                        vmag2 = vmag2 + (vel(k,i)**2)
+                    END DO
+                    Ebin = Ebin + (m(i) * vmag2) ! Multiply by 1/2 after KE of object j has been calculated
+
+                    vmag2 = 0._dp
+                    DO k=1,ndims
+                        vmag2 = vmag2 + (vel(k,j)**2)
+                    END DO
+                    Ebin = Ebin + (m(j) * vmag2)
+                    Ebin = Ebin * 0.5_dp ! Can multiply by 1/2 here because Ebin only contains KE terms at this point, which have a prefactor of 1/2
+
+                    ! Potential energy
+                    Ebin = Ebin - ((m(i) * m(j)) / dist)
+
+                    IF (Ebin <= 0._dp) THEN
+                        ! Bound - probably a binary
+
+                        rcrossv(1) = ((pos(2,i) - pos(2,j)) * (vel(3,i) - vel(3,j))) - ((pos(3,i) - pos(3,j)) * (vel(2,i) - vel(2,j)))
+                        rcrossv(2) = ((pos(3,i) - pos(3,j)) * (vel(1,i) - vel(1,j))) - ((pos(1,i) - pos(1,j)) * (vel(3,i) - vel(3,j)))
+                        rcrossv(3) = ((pos(1,i) - pos(1,j)) * (vel(2,i) - vel(2,j))) - ((pos(2,i) - pos(2,j)) * (vel(1,i) - vel(1,j)))
+                        
+                        Lbin2 = 0._dp
+                        mbin = m(i) + m(j)
+                        DO k=1,ndims
+                            Lbin2 = Lbin2 + (((m(i) * m(j) * rcrossv(k)) / mbin)**2)
+                        END DO
+                        ecc = SQRT(1._dp + ((2._dp * mbin * Lbin2 * Ebin) / ((m(i) * m(j))**3)))
+                        IF (Ebin == 0._dp) THEN
+                            ! Setting other orbital parameters to zero for parabolic encounters to make them obvious in the output files
+                            sma = 0._dp
+                            period = 0._dp
+                        ELSE
+                            sma = -1._dp * ((m(i) * (m(j)**2)) / (2._dp * mbin * Ebin))
+                            period = (twopi / SQRT(mbin)) * ((-1._dp * ((m(i) * m(j)) / (2._dp * Ebin)))**threehalves)
+                        END IF
+
+                        WRITE(18,*) i, j, ecc, dist, sma, period*tunit, (t+dt)*tunit ! t+dt because the positions correspond to the end of the timestep, but time has
+                                                                                     ! not been incremented yet
+                    END IF
+                END IF
+            END DO
+        END DO
+    
         IF (tcount >= tWrite) THEN
 
             ! Checking energy error
@@ -545,27 +592,11 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
                     END DO
                     dist = SQRT(dist2)
                     Ep = Ep - ((m(i) * m(j)) / dist)
-
-                    ! Checking for a close encounter - this fits nicely into the energy calculation as it would also ideally avoid double-counting pairs of objects
-                    IF (dist <= closeThreshold) THEN
-                        IF (encounters(i,j)==0) THEN
-                            encounters(i,j) = 1
-                            WRITE(17,*) i, j, dist, t*tunit
-                        END IF
-            
-                    ELSE
-                        IF (encounters(i,j)==1) THEN
-                            encounters(i,j) = 0
-                            WRITE(17,*) i, j, dist, t*tunit ! This is technically after the encounter ends but it feels easier to code it this way. I may change it
-                                                            ! in the future
-                        END IF
-                    END IF
-            
                 END DO
             END DO
         
             E = Ek + Ep
-            Eerr = ABS((E-E0)/E0)
+            Eerr = (E-E0)/E0
 
 
             !CALL cpu_time(time2)
@@ -601,68 +632,8 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
                 END DO
             END DO
 
-            ! Checking for binaries and generating some file outputs if the binary is bound (total energy of binary is negative)
-            DO i=1,n-1
-                DO j=i+1,n
-                    IF (encounters(i,j)==1) THEN
-                        Ebin = 0._dp
-                        mbin = m(i) + m(j)
-
-                        ! Contribution to binary energy by KE of object i
-                        vmag2 = 0._dp
-                        DO k=1,ndims
-                            vmag2 = vmag2 + (vel(k,i)**2)
-                        END DO
-                        Ebin = Ebin + (0.5 * m(i) * vmag2)
-
-                        ! Contribution to binary energy by KE of object j
-                        vmag2 = 0._dp
-                        DO k=1,ndims
-                            vmag2 = vmag2 + (vel(k,j)**2)
-                        END DO
-                        Ebin = Ebin + (0.5 * m(j) * vmag2)
-
-                        ! Contribution to binary energy by GPE
-                        dist2 = 0._dp
-                        DO k=1,ndims
-                            dist2 = dist2 + ((pos(k,i) - pos(k,j))**2)
-                        END DO
-                        dist = SQRT(dist2)
-                        Ebin = Ebin - ((m(i) * m(j)) / dist)
-
-                        IF (Ebin <= 0._dp) THEN
-                            ! System is either a parabolic encounter (E=0), or is a bound binary (E<0)
-                            dr(:) = pos(:,i) - pos(:,j) ! Needed for angular momentum
-                            dv(:) = vel(:,i) - vel(:,j) ! Needed for angular momentum
-
-                            rcrossv(1) = (dr(2) * dv(3)) - (dr(3) * dv(2))
-                            rcrossv(2) = (dr(3) * dv(1)) - (dr(1) * dv(3))
-                            rcrossv(3) = (dr(1) * dv(2)) - (dr(2) * dv(1))
-
-                            Lbin2 = 0._dp
-                            DO k=1,ndims
-                                Lbin2 = Lbin2 + (((m(i) * m(j) * rcrossv(k)) / mbin)**2)
-                            END DO
-                            ecc = SQRT(1._dp + ((2._dp * mbin * Lbin2 * Ebin) / ((m(i)**3) * (m(j)**3))))
-                            IF (Ebin == 0._dp) THEN
-                                ! Setting orbital parameters to zero to make them obvious in the output files
-                                sma(1) = 0._dp
-                                sma(2) = sma(1)
-                                period = sma(1)
-                            ELSE
-                                sma(1) = -1._dp * ((m(i) * (m(j)**2)) / (2._dp * mbin * Ebin))
-                                sma(2) = -1._dp * (((m(i)**2) * m(j)) / (2._dp * mbin * Ebin))
-                                period = (twopi / SQRT(mbin)) * ((-1._dp * ((m(i) * m(j)) / (2._dp * Ebin)))**threehalves)
-                            END IF
-
-                            WRITE(18,*) i, j, ecc, sma(1), sma(2), period*tunit, t*tunit
-                        END IF
-                    END IF
-                END DO
-            END DO
-
             ! FILE WRITES
-            WRITE(6,*) Eerr, t*tunit
+            WRITE(6,*) Eerr, t*tunit, dt*tunit
             WRITE(7,*) pos(1,:)
             WRITE(8,*) pos(2,:)
             WRITE(9,*) pos(3,:)
@@ -674,7 +645,7 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
             WRITE(15,*) closest(:,:) ! Entries 1, 3, 5, etc in each line are the IDs of the nearest objects. Entries 2, 4, 6, etc are the distances to those objects
             WRITE(16,*) Eerr, t*tunit
 
-            IF ((Eerr >= EerrLim) .OR. (t >= tLim)) THEN
+            IF ((ABS(Eerr) >= EerrLim) .OR. (t >= tLim)) THEN
                 EXIT ! End the simulation
             END IF
             tcount = tcount - tWrite
