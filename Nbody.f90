@@ -41,6 +41,7 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
     REAL(dp) :: comVel(1:ndims), pos(1:ndims, 1:n), vel(1:ndims, 1:n), acc(1:ndims, 1:n), jrk(1:ndims, 1:n), snp(1:ndims, 1:n), crk(1:ndims, 1:n)
     REAL(dp) :: accPred(1:ndims, 1:n), jrkPred(1:ndims, 1:n), eta, origDists(1:n), vmags(1:n), closest(1:2, 1:n), closestDist, closeThreshold
     REAL(dp) :: desiredVirRat, virRat, ecc, period, sma(1:2), mbin, twopi, threehalves
+    !REAL(dp) :: setupTime, time1, time2, advanceTot, energyTot, time3, time4, accTot, predicTot, accPredTot, snpTot, updTot, optTot ! All used for checking runtime
 
     ! Variable definitions:
     ! n - number of objects
@@ -110,6 +111,9 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
     ! threehalves - 3/2
 
 
+
+
+    !CALL cpu_time(time1)
     ! Opening the files that will be written to - will sort this out properly later as for now I don't think that what I've done will allow automation
     OPEN(7, file='xpositions.txt', status='replace')
     OPEN(8, file='ypositions.txt', status='replace')
@@ -136,7 +140,7 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
     ! Adjustable values
     tLim = 2.e1_dp / tunit
     tWrite = 1.e-1_dp / tunit
-    eta = 1.e-6_dp
+    eta = 1.e-5_dp
     EerrLim = 1.e-5_dp
     closeThreshold = 1.e-2_dp
     desiredVirRat = 1._dp
@@ -146,6 +150,34 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
         CALL setup_fig_eight(pos, vel, m) ! No n as n=3 is assumed
     ELSE
         CALL setup_plummer(n, pos, vel, m)
+    END IF
+
+    ! Scaling velocities to a specific virial ratio (do NOT do this for the figure-of-eight test)
+    IF (initialConditions /= 2) THEN
+
+        Ek = 0._dp
+        Ep = 0._dp
+        DO i=1,n
+            vmag2 = 0._dp
+            DO k=1,ndims
+                vmag2 = vmag2 + (vel(k,i)**2)
+            END DO
+            Ek = Ek + (m(i) * vmag2)
+        END DO
+        Ek = Ek * 0.5_dp ! Can just divide by 2 afterwards as the factor of 1/2 is common for all terms in the total KE
+
+        DO i=1,n-1
+            DO j=i+1,n ! Avoids double-counting pairs of objects
+                dist2 = 0._dp
+                DO k=1,ndims
+                    dist2 = dist2 + ((pos(k,i) - pos(k,j))**2)
+                END DO
+                Ep = Ep - ((m(i) * m(j)) / SQRT(dist2))
+            END DO
+        END DO
+
+        virRat = (2._dp * Ek) / ABS(Ep)
+        vel(:,:) = vel(:,:) * SQRT(desiredVirRat / virRat)
     END IF
 
     ! Conversion to COM frame
@@ -167,16 +199,20 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
     END DO
 
     ! Initial total energy
-    Ek = 0._dp ! Ek is assumed to be zero before the following code begins to run
-    Ep = 0._dp ! Ep is assumed to be zero before the following code begins to run
+    ! Some of this (the potential energy) is recalculating something that has already been calculated if the initial conditions are not the figure-of-eight test
+    ! The kinetic energy has also been partially calculated in those cases, but if re-used it would need to be scaled as the velocities will have been scaled
+    ! It is fine to recalculate these values fully as it doesn't take too much time and is easier to code this way
+    Ek = 0._dp 
+    Ep = 0._dp 
     encounters = 0 ! The following code assumes this is the case before it is run
     DO i=1,n
         vmag2 = 0._dp ! Need to reset to zero for each new i
         DO k=1,ndims
             vmag2 = vmag2 + (vel(k,i)**2)
         END DO
-        Ek = Ek + (0.5_dp * m(i) * vmag2)
+        Ek = Ek + (m(i) * vmag2)
     END DO
+    Ek = Ek * 0.5_dp
 
     DO i=1,n-1
         DO j=i+1,n ! These boundaries avoid double-counting pairs of objects
@@ -194,22 +230,9 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
             END IF ! Don't need to check whether the two objects are already in an encounter here as this runs at t=0, meaning everything in encounters will be zero anyway   
         END DO
     END DO
-    
-    ! Scaling velocities to make the virial ratio of the system be equal to the desired value
-    virRat = (2._dp * Ek) / ABS(Ep)
-    vel(:,:) = vel(:,:) * SQRT(desiredVirRat / virRat)
-
-    ! Recalculating kinetic energy
-    Ek = 0._dp
-    DO i=1,n
-        vmag2 = 0._dp
-        DO k=1,ndims
-            vmag2 = vmag2 + (vel(k,i)**2)
-        END DO
-        Ek = Ek + (0.5_dp * m(i) * vmag2)
-    END DO
 
     E0 = Ek + Ep
+    Eerr = 0._dp ! Initialising energy error to avoid getting weird values at t=0
 
     DO i=1,n
         ! Getting distances from origin and velocity magnitudes
@@ -319,14 +342,28 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
     tcount = 0._dp
 
     count = 0 ! Set to zero before the first timestep, but increase by 1 at the start of every timestep
+    !CALL cpu_time(time2)
+    !setupTime = time2 - time1
+    !WRITE(6,*) setupTime
+    !advanceTot = 0._dp
+    !energyTot = 0._dp 
+    !accTot = 0._dp
+    !predicTot = 0._dp
+    !accPredTot = 0._dp
+    !snpTot = 0._dp
+    !updTot = 0._dp
+    !optTot = 0._dp
+    
     ! Main loop
     DO
+        !CALL cpu_time(time1)
         count = count + 1 ! Tracking the current timestep number
 
         acc = 0._dp ! Needs to be reset to zero for each new timestep
         jrk = 0._dp ! Needs to be reset to zero for each new timestep
         ! Other variables also need to be reset to zero, but this will occur later in the timestep when those variables are actually needed
 
+        !CALL cpu_time(time3)
         ! Accelerations and jerks
         DO i=1,n
             DO j=1,n
@@ -346,12 +383,14 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
                 jrk(:,i) = jrk(:,i) + (m(j) * ((dv(:) / dist3) - ((3._dp * vdotr * dr(:)) / dist5)))
             END DO
         END DO
+        !CALL cpu_time(time4)
+        !accTot = accTot + (time4-time3)
 
         ! The optimal timestep length for a given object depends on its acceleration, jerk, snap and crackle
         ! The timestep length is needed before the snap and crackle are calculated, so for most timesteps the timestep length will use the optimal values from
         ! the previous timestep. However, this would not work for the first timestep so a simpler equation that just involves the acceleration will be used on the first
         ! timestep. The following IF statement will only run on the first timestep.
-        IF (count==1) THEN
+        IF (t==0._dp) THEN
             DO i=1,n
                 amag2 = 0._dp ! Needs to be reset to zero for each i
                 DO k=1,ndims
@@ -368,6 +407,7 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
             recipdt3 = 1._dp/dt3
         END IF
 
+        !CALL cpu_time(time3)
         ! Predicted end-of-timestep positions and velocities (before snap and crackle are accounted for)
         ! Note that the predicted positions and velocities do NOT need to be in separate arrays to the pre-timestep positions and celocities, as the
         ! pre-timestep positions and velocities are not needed for the remainder of the timestep after the predicted positions and velocities have been calculated
@@ -376,6 +416,10 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
             vel(:,i) = vel(:,i) + (acc(:,i) * dt) + (0.5 * jrk(:,i) * dt2) ! Velocity MUST be updated AFTER position, as updating the position requires the
                                                                            ! pre-timestep velocity
         END DO
+        !CALL cpu_time(time4)
+        !predicTot = predicTot + (time4-time3)
+
+        !CALL cpu_time(time3)
 
         ! Predicted accelerations and jerks at the predicted positions and velocities
         ! Note that the predicted accelerations and jerks DO need separate arrays to the accelerations and jerks used in predicting the end-of-timestep positions
@@ -402,19 +446,24 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
             END DO
         END DO
 
+        !CALL cpu_time(time4)
+        !accPredTot = accPredTot + (time4-time3)
+
+        !CALL cpu_time(time3)
         ! Estimating the snap and crackle of each object. This is in a separate DO loop to the calculation of accPred and jrkPred because the estimation of the
         ! snap and crackle for a given object requires knowledge of accPred and jrkPred for all other objects
         snp = 0._dp ! Needs to be reset to zero in every timestep
         crk = 0._dp ! Needs to be reset to zero in every timestep
         DO i=1,n
-            DO j=1,n
-                IF (i==j) CYCLE
-                ! Note that the subtraction in the snap estimation is outside the parentheses so the jerk term is added rather than subtracted
-                snp(:,i) = snp(:,i) - (recipdt2 * ((6._dp * (acc(:,j) - accPred(:,j))) + (dt * ((4._dp * jrk(:,j)) + (2._dp * jrkPred(:,j))))))
-                crk(:,i) = crk(:,i) + (recipdt3 * ((12._dp * (acc(:,j) - accPred(:,j))) + (6._dp * dt * (jrk(:,j) + jrkPred(:,j)))))
-            END DO
+            ! Note that the subtraction in the snap estimation is outside the parentheses so the jerk term is added rather than subtracted
+            snp(:,i) = snp(:,i) - (recipdt2 * ((6._dp * (acc(:,i) - accPred(:,i))) + (dt * ((4._dp * jrk(:,i)) + (2._dp * jrkPred(:,i))))))
+            crk(:,i) = crk(:,i) + (recipdt3 * ((12._dp * (acc(:,i) - accPred(:,i))) + (6._dp * dt * (jrk(:,i) + jrkPred(:,i)))))
         END DO
 
+        !CALL cpu_time(time4)
+        !snpTot = snpTot + (time4-time3)
+
+        !CALL cpu_time(time3)
 
         ! Position and velocity corrections. This COULD be included in the previous DO loop after cycling through all j's for a given i as the snap/crackle
         ! calculations in the actual loop do not involve the predicted positions/velocities of the relevant objects (the contributions of the predicted positions/velocities
@@ -429,10 +478,13 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
             vel(:,i) = vel(:,i) + (recip6 * snp(:,i) * dt3) + (recip24 * crk(:,i) * dt4)
         END DO
 
+        !CALL cpu_time(time4)
+        !updTot = updTot + (time4-time3)
         ! Time incrementation
         t = t + dt
         tcount = tcount + dt
         
+        !CALL cpu_time(time3)
         ! Calculating the next timestep length. This will be done every timestep, so the first timestep will have two timestep length calculations (one to calculate
         ! its own timestep length, and one to calculate the length of timestep 2), while all other timesteps will involve one timestep length calculation (to calculate
         ! the length of the next timestep)
@@ -458,54 +510,66 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
         dt5 = dt**5
         recipdt2 = 1._dp/dt2
         recipdt3 = 1._dp/dt3
+        !CALL cpu_time(time4)
+        !optTot = optTot + (time4-time3)
 
-        ! Checking energy error (this should be done every timestep because the code should stop running if the energy error gets too large)
-        ! The outputs from before the energy error exceeds the limit are fine to keep, but anything after the energy error exceeds the limit should be discarded
-        ! so time is saved by just ending the simulation if the energy error exceeds the limit. Data will be written to the files for the timestep in which the energy
-        ! error becomes too large because it could be useful to see if the outputs give some insight as to why the energy error became so large (especially if it is sudden)
-        Ek = 0._dp ! Needs to be reset to zero in every timestep
-        Ep = 0._dp ! Needs to be reset to zero in every timestep
-
-        DO i=1,n
-            vmag2 = 0._dp
-            DO k=1,ndims
-                vmag2 = vmag2 + (vel(k,i)**2)
-            END DO
-            Ek = Ek + (0.5_dp * m(i) * vmag2)
-        END DO
-
-        DO i=1,n-1
-            DO j=i+1,n ! These boundaries avoid double-counting pairs of objects
-                dist2 = 0._dp ! Need to reset to zero for each new j
-                DO k=1,ndims
-                    dist2 = dist2 + ((pos(k,i) - pos(k,j))**2)
-                END DO
-                dist = SQRT(dist2)
-                Ep = Ep - ((m(i) * m(j)) / dist)
-
-                ! Checking for a close encounter - this fits nicely into the energy calculation as it would also ideally avoid double-counting pairs of objects
-                IF (dist <= closeThreshold) THEN
-                    IF (encounters(i,j)==0) THEN
-                        encounters(i,j) = 1
-                        WRITE(17,*) i, j, dist, t*tunit
-                    END IF
-            
-                ELSE
-                    IF (encounters(i,j)==1) THEN
-                        encounters(i,j) = 0
-                        WRITE(17,*) i, j, dist, t*tunit ! This is technically after the encounter ends but it feels easier to code it this way. I may change it in the future
-                    END IF
-                END IF
-            
-            END DO
-        END DO
+        !CALL cpu_time(time2)
+        !advanceTot = advanceTot + (time2-time1)
+        !CALL cpu_time(time1)
         
-        E = Ek + Ep
-        Eerr = ABS((E-E0)/E0)
+        IF (tcount >= tWrite) THEN
 
-        IF (Eerr >= EerrLim) THEN ! Stop the code if the energy error is too large. This takes priority over the regular file write conditions that depend on either
-                                  ! the simulated time elapsed since the beginning of the simulation (file write if t>=tlim, then end the simulation) or on the 
-                                  ! file write interval being reached (file write if tcount>=tWrite, then subtract tWrite from tcount)
+            ! Checking energy error
+            ! The outputs from before the energy error exceeds the limit are fine to keep, but anything after the energy error exceeds the limit should be discarded
+            ! so time is saved by just ending the simulation if the energy error exceeds the limit. Data will be written to the files for the timestep in which the energy
+            ! error becomes too large because it could be useful to see if the outputs give some insight as to why the energy error became so large 
+            ! (especially if it is sudden)
+
+            Ek = 0._dp ! Needs to be reset to zero in every timestep
+            Ep = 0._dp ! Needs to be reset to zero in every timestep
+
+            DO i=1,n
+                vmag2 = 0._dp
+                DO k=1,ndims
+                    vmag2 = vmag2 + (vel(k,i)**2)
+                END DO
+                Ek = Ek + (m(i) * vmag2)
+            END DO
+            Ek = Ek * 0.5_dp
+
+            DO i=1,n-1
+                DO j=i+1,n ! These boundaries avoid double-counting pairs of objects
+                    dist2 = 0._dp ! Need to reset to zero for each new j
+                    DO k=1,ndims
+                        dist2 = dist2 + ((pos(k,i) - pos(k,j))**2)
+                    END DO
+                    dist = SQRT(dist2)
+                    Ep = Ep - ((m(i) * m(j)) / dist)
+
+                    ! Checking for a close encounter - this fits nicely into the energy calculation as it would also ideally avoid double-counting pairs of objects
+                    IF (dist <= closeThreshold) THEN
+                        IF (encounters(i,j)==0) THEN
+                            encounters(i,j) = 1
+                            WRITE(17,*) i, j, dist, t*tunit
+                        END IF
+            
+                    ELSE
+                        IF (encounters(i,j)==1) THEN
+                            encounters(i,j) = 0
+                            WRITE(17,*) i, j, dist, t*tunit ! This is technically after the encounter ends but it feels easier to code it this way. I may change it
+                                                            ! in the future
+                        END IF
+                    END IF
+            
+                END DO
+            END DO
+        
+            E = Ek + Ep
+            Eerr = ABS((E-E0)/E0)
+
+
+            !CALL cpu_time(time2)
+            !energyTot = energyTot + (time2-time1)
 
             DO i=1,n
                 ! Getting distances from origin and velocity magnitudes
@@ -598,6 +662,7 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
             END DO
 
             ! FILE WRITES
+            WRITE(6,*) Eerr, t*tunit
             WRITE(7,*) pos(1,:)
             WRITE(8,*) pos(2,:)
             WRITE(9,*) pos(3,:)
@@ -608,219 +673,11 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
             WRITE(14,*) vmags(:)*vunit
             WRITE(15,*) closest(:,:) ! Entries 1, 3, 5, etc in each line are the IDs of the nearest objects. Entries 2, 4, 6, etc are the distances to those objects
             WRITE(16,*) Eerr, t*tunit
-            EXIT
-        END IF
 
-        IF (t >= tLim) THEN ! This takes priority over the coundition (tcount >= tWrite) in the event that both are satisfied
-
-            DO i=1,n
-                ! Getting distances from origin and velocity magnitudes
-                dist2 = 0._dp ! Need to reset to zero for each new i
-                vmag2 = 0._dp ! Need to reset to zero for each new i
-                DO k=1,ndims
-                    dist2 = dist2 + (pos(k,i)**2)
-                    vmag2 = vmag2 + (vel(k,i)**2)
-                END DO
-                origDists(i) = SQRT(dist2)
-                vmags(i) = SQRT(vmag2)
-            END DO
-
-            DO i=1,n
-                ! Finding the closest other object to each object
-                closestDist = 99999._dp ! Make this arbitrarily large at the start of each loop
-                DO j=1,n
-                    IF (i==j) CYCLE ! Avoids having the closest object to a given object be itself
-                    dist2 = 0._dp ! Reset for each j
-                    DO k=1,ndims
-                        dist2 = dist2 + ((pos(k,i) - pos(k,j))**2)
-                    END DO
-                    dist = SQRT(dist2)
-                    IF (dist<closestDist) THEN
-                        closest(1,i) = j ! Index of the current closest object to object i
-                        closest(2,i) = dist
-                        closestDist = dist ! The closest distance to object i should now be dist
-                    END IF
-                END DO
-            END DO
-
-            ! Checking for binaries and generating some file outputs if the binary is bound (total energy of binary is negative)
-            DO i=1,n-1
-                DO j=i+1,n
-                    IF (encounters(i,j)==1) THEN
-                        Ebin = 0._dp
-                        mbin = m(i) + m(j)
-
-                        ! Contribution to binary energy by KE of object i
-                        vmag2 = 0._dp
-                        DO k=1,ndims
-                            vmag2 = vmag2 + (vel(k,i)**2)
-                        END DO
-                        Ebin = Ebin + (0.5 * m(i) * vmag2)
-
-                        ! Contribution to binary energy by KE of object j
-                        vmag2 = 0._dp
-                        DO k=1,ndims
-                            vmag2 = vmag2 + (vel(k,j)**2)
-                        END DO
-                        Ebin = Ebin + (0.5 * m(j) * vmag2)
-
-                        ! Contribution to binary energy by GPE
-                        dist2 = 0._dp
-                        DO k=1,ndims
-                            dist2 = dist2 + ((pos(k,i) - pos(k,j))**2)
-                        END DO
-                        dist = SQRT(dist2)
-                        Ebin = Ebin - ((m(i) * m(j)) / dist)
-
-                        IF (Ebin <= 0._dp) THEN
-                            ! System is either a parabolic encounter (E=0), or is a bound binary (E<0)
-                            dr(:) = pos(:,i) - pos(:,j) ! Needed for angular momentum
-                            dv(:) = vel(:,i) - vel(:,j) ! Needed for angular momentum
-
-                            rcrossv(1) = (dr(2) * dv(3)) - (dr(3) * dv(2))
-                            rcrossv(2) = (dr(3) * dv(1)) - (dr(1) * dv(3))
-                            rcrossv(3) = (dr(1) * dv(2)) - (dr(2) * dv(1))
-
-                            Lbin2 = 0._dp
-                            DO k=1,ndims
-                                Lbin2 = Lbin2 + (((m(i) * m(j) * rcrossv(k)) / mbin)**2)
-                            END DO
-                            ecc = SQRT(1._dp + ((2._dp * mbin * Lbin2 * Ebin) / ((m(i)**3) * (m(j)**3))))
-                            IF (Ebin == 0._dp) THEN
-                                ! Setting orbital parameters to zero to make them obvious in the output files
-                                sma(1) = 0._dp 
-                                sma(2) = sma(1) 
-                                period = sma(1)
-                            ELSE
-                                sma(1) = -1._dp * ((m(i) * (m(j)**2)) / (2._dp * mbin * Ebin))
-                                sma(2) = -1._dp * (((m(i)**2) * m(j)) / (2._dp * mbin * Ebin))
-                                period = (twopi / SQRT(mbin)) * ((-1._dp * ((m(i) * m(j)) / (2._dp * Ebin)))**threehalves)
-                            END IF
-
-                            WRITE(18,*) i, j, ecc, sma(1), sma(2), period*tunit, t*tunit
-                        END IF
-                    END IF
-                END DO
-            END DO
-
-            ! FILE WRITES
-            WRITE(7,*) pos(1,:)
-            WRITE(8,*) pos(2,:)
-            WRITE(9,*) pos(3,:)
-            WRITE(10,*) vel(1,:)*vunit
-            WRITE(11,*) vel(2,:)*vunit
-            WRITE(12,*) vel(3,:)*vunit
-            WRITE(13,*) origDists(:)
-            WRITE(14,*) vmags(:)*vunit
-            WRITE(15,*) closest(:,:) ! Entries 1, 3, 5, etc in each line are the IDs of the nearest objects. Entries 2, 4, 6, etc are the distances to those objects
-            WRITE(16,*) Eerr, t*tunit
-            EXIT
-
-        ELSE IF (tcount >= tWrite) THEN
-
-            DO i=1,n
-                ! Getting distances from origin and velocity magnitudes
-                dist2 = 0._dp ! Need to reset to zero for each new i
-                vmag2 = 0._dp ! Need to reset to zero for each new i
-                DO k=1,ndims
-                    dist2 = dist2 + (pos(k,i)**2)
-                    vmag2 = vmag2 + (vel(k,i)**2)
-                END DO
-                origDists(i) = SQRT(dist2)
-                vmags(i) = SQRT(vmag2)
-            END DO
-
-            DO i=1,n
-                ! Finding the closest other object to each object
-                closestDist = 99999._dp ! Make this arbitrarily large at the start of each loop
-                DO j=1,n
-                    IF (i==j) CYCLE ! Avoids having the closest object to a given object be itself
-                    dist2 = 0._dp ! Reset for each j
-                    DO k=1,ndims
-                        dist2 = dist2 + ((pos(k,i) - pos(k,j))**2)
-                    END DO
-                    dist = SQRT(dist2)
-                    IF (dist<closestDist) THEN
-                        closest(1,i) = j ! Index of the current closest object to object i
-                        closest(2,i) = dist
-                        closestDist = dist ! The closest distance to object i should now be dist
-                    END IF
-                END DO
-            END DO
-
-            ! Checking for binaries and generating some file outputs if the binary is bound (total energy of binary is negative)
-            DO i=1,n-1
-                DO j=i+1,n
-                    IF (encounters(i,j)==1) THEN
-                        Ebin = 0._dp
-                        mbin = m(i) + m(j)
-
-                        ! Contribution to binary energy by KE of object i
-                        vmag2 = 0._dp
-                        DO k=1,ndims
-                            vmag2 = vmag2 + (vel(k,i)**2)
-                        END DO
-                        Ebin = Ebin + (0.5 * m(i) * vmag2)
-
-                        ! Contribution to binary energy by KE of object j
-                        vmag2 = 0._dp
-                        DO k=1,ndims
-                            vmag2 = vmag2 + (vel(k,j)**2)
-                        END DO
-                        Ebin = Ebin + (0.5 * m(j) * vmag2)
-
-                        ! Contribution to binary energy by GPE
-                        dist2 = 0._dp
-                        DO k=1,ndims
-                            dist2 = dist2 + ((pos(k,i) - pos(k,j))**2)
-                        END DO
-                        dist = SQRT(dist2)
-                        Ebin = Ebin - ((m(i) * m(j)) / dist)
-
-                        IF (Ebin <= 0._dp) THEN
-                            ! System is either a parabolic encounter (E=0), or is a bound binary (E<0)
-                            dr(:) = pos(:,i) - pos(:,j) ! Needed for angular momentum
-                            dv(:) = vel(:,i) - vel(:,j) ! Needed for angular momentum
-
-                            rcrossv(1) = (dr(2) * dv(3)) - (dr(3) * dv(2))
-                            rcrossv(2) = (dr(3) * dv(1)) - (dr(1) * dv(3))
-                            rcrossv(3) = (dr(1) * dv(2)) - (dr(2) * dv(1))
-
-                            Lbin2 = 0._dp
-                            DO k=1,ndims
-                                Lbin2 = Lbin2 + (((m(i) * m(j) * rcrossv(k)) / mbin)**2)
-                            END DO
-                            ecc = SQRT(1._dp + ((2._dp * mbin * Lbin2 * Ebin) / ((m(i)**3) * (m(j)**3))))
-                            IF (Ebin == 0._dp) THEN
-                                ! Setting orbital parameters to zero to make them obvious in the output files
-                                sma(1) = 0._dp
-                                sma(2) = sma(1)
-                                period = sma(1)
-                            ELSE
-                                sma(1) = -1._dp * ((m(i) * (m(j)**2)) / (2._dp * mbin * Ebin))
-                                sma(2) = -1._dp * (((m(i)**2) * m(j)) / (2._dp * mbin * Ebin))
-                                period = (twopi / SQRT(mbin)) * ((-1._dp * ((m(i) * m(j)) / (2._dp * Ebin)))**threehalves)
-                            END IF
-
-                            WRITE(18,*) i, j, ecc, sma(1), sma(2), period*tunit, t*tunit
-                        END IF
-                    END IF
-                END DO
-            END DO
-
-            ! FILE WRITES
-            WRITE(7,*) pos(1,:)
-            WRITE(8,*) pos(2,:)
-            WRITE(9,*) pos(3,:)
-            WRITE(10,*) vel(1,:)*vunit
-            WRITE(11,*) vel(2,:)*vunit
-            WRITE(12,*) vel(3,:)*vunit
-            WRITE(13,*) origDists(:)
-            WRITE(14,*) vmags(:)*vunit
-            WRITE(15,*) closest(:,:) ! Entries 1, 3, 5, etc in each line are the IDs of the nearest objects. Entries 2, 4, 6, etc are the distances to those objects
-            WRITE(16,*) Eerr, t*tunit
-            tcount = tcount - tWrite ! Not just resetting tcount to zero because this could cause the file outputs to drift from the intended times over the course
-                                     ! of the simulation. Subtracting twrite keeps the file outputs at times as close to multiples of twrite as possible
+            IF ((Eerr >= EerrLim) .OR. (t >= tLim)) THEN
+                EXIT ! End the simulation
+            END IF
+            tcount = tcount - tWrite
         END IF
          
     END DO
