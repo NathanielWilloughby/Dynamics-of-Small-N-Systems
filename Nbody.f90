@@ -138,7 +138,7 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
     ! Adjustable values
     tLim = 2.e1_dp / tunit
     tWrite = 1.e-1_dp / tunit
-    eta = 1.e-5_dp
+    eta = 1.e-7_dp
     EerrLim = 1.e-5_dp
     closeThreshold = 1.e-2_dp
     desiredVirRat = 1._dp
@@ -633,7 +633,7 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
             END DO
 
             ! FILE WRITES
-            WRITE(6,*) Eerr, t*tunit, dt*tunit
+            !WRITE(6,*) Eerr, t*tunit, dt*tunit
             WRITE(7,*) pos(1,:)
             WRITE(8,*) pos(2,:)
             WRITE(9,*) pos(3,:)
