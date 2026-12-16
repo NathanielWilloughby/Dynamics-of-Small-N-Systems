@@ -24,7 +24,7 @@ PROGRAM n_body_master
     ! 2 - Figure of eight test (assumes n=3)
     ! If any integer that is not listed above is used, the program will default to the Plummer sphere setup
     DO i=1,nsims
-        CALL n_body_simulation(10, 3, 1, tunit, vunit)
+        CALL n_body_simulation(3, 3, 2, tunit, vunit)
     END DO
 
 END PROGRAM n_body_master
@@ -136,9 +136,9 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
     threehalves = 3._dp/2._dp
 
     ! Adjustable values
-    tLim = 2.e1_dp / tunit
+    tLim = 50.e2_dp / tunit
     tWrite = 1.e-1_dp / tunit
-    eta = 1.e-7_dp
+    eta = 1.e-5_dp
     EerrLim = 1.e-5_dp
     closeThreshold = 1.e-2_dp
     desiredVirRat = 1._dp
@@ -331,6 +331,42 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
     tcount = 0._dp
 
     count = 0 ! Set to zero before the first timestep, but increase by 1 at the start of every timestep
+
+    ! Getting initial accelerations, jerks and timestep lengths
+    DO i=1,n
+        DO j=1,n
+            IF (i==j) CYCLE ! A given object is unaffected by its own gravity
+            dist2 = 0._dp ! Needs to be reset to zero for each new j
+            vdotr = 0._dp ! Needs to be reset to zero for each new j
+            dr(:) = pos(:,i) - pos(:,j)
+            dv(:) = vel(:,i) - vel(:,j)
+            DO k=1,ndims
+                vdotr = vdotr + (dv(k) * dr(k))
+                dist2 = dist2 + (dr(k)**2)
+            END DO
+            dist = SQRT(dist2)
+            dist3 = dist**3
+            dist5 = dist**5
+            acc(:,i) = acc(:,i) - ((m(j) * dr(:)) / dist3)
+            jrk(:,i) = jrk(:,i) - (m(j) * ((dv(:) / dist3) - ((3._dp * vdotr * dr(:)) / dist5)))
+        END DO
+        amag2 = 0._dp ! Needs to be reset to zero for each i
+        jmag2 = 0._dp
+        DO k=1,ndims
+            amag2 = amag2 + (acc(k,i)**2)
+            jmag2 = jmag2 + (jrk(k,i)**2)
+        END DO
+        dtOpt(i) = SQRT((eta * amag2) / jmag2)
+    END DO
+    dt = MINVAL(dtOpt)
+    IF (dt==0._dp) dt = 1.e-4_dp
+    dt2 = dt**2
+    dt3 = dt**3
+    dt4 = dt**4
+    dt5 = dt**5
+    recipdt2 = 1._dp/dt2
+    recipdt3 = 1._dp/dt3
+
     !CALL cpu_time(time2)
     !setupTime = time2 - time1
     !WRITE(6,*) setupTime
@@ -348,53 +384,11 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
         !CALL cpu_time(time1)
         count = count + 1 ! Tracking the current timestep number
 
-        acc = 0._dp ! Needs to be reset to zero for each new timestep
-        jrk = 0._dp ! Needs to be reset to zero for each new timestep
-        ! Other variables also need to be reset to zero, but this will occur later in the timestep when those variables are actually needed
 
         !CALL cpu_time(time3)
-        ! Accelerations and jerks
-        DO i=1,n
-            DO j=1,n
-                IF (i==j) CYCLE ! A given object is unaffected by its own gravity
-                dist2 = 0._dp ! Needs to be reset to zero for each new j
-                vdotr = 0._dp ! Needs to be reset to zero for each new j
-                dr(:) = pos(:,i) - pos(:,j)
-                dv(:) = vel(:,i) - vel(:,j)
-                DO k=1,ndims
-                    vdotr = vdotr + (dv(k) * dr(k))
-                    dist2 = dist2 + (dr(k)**2)
-                END DO
-                dist = SQRT(dist2)
-                dist3 = dist**3
-                dist5 = dist**5
-                acc(:,i) = acc(:,i) - ((m(j) * dr(:)) / dist3)
-                jrk(:,i) = jrk(:,i) + (m(j) * ((dv(:) / dist3) - ((3._dp * vdotr * dr(:)) / dist5)))
-            END DO
-        END DO
         !CALL cpu_time(time4)
         !accTot = accTot + (time4-time3)
 
-        ! The optimal timestep length for a given object depends on its acceleration, jerk, snap and crackle
-        ! The timestep length is needed before the snap and crackle are calculated, so for most timesteps the timestep length will use the optimal values from
-        ! the previous timestep. However, this would not work for the first timestep so a simpler equation that just involves the acceleration will be used on the first
-        ! timestep. The following IF statement will only run on the first timestep.
-        IF (t==0._dp) THEN
-            DO i=1,n
-                amag2 = 0._dp ! Needs to be reset to zero for each i
-                DO k=1,ndims
-                    amag2 = amag2 + (acc(k,i)**2)
-                END DO
-                dtOpt(i) = SQRT(eta / amag2)
-            END DO
-            dt = MINVAL(dtOpt)
-            dt2 = dt**2
-            dt3 = dt**3
-            dt4 = dt**4
-            dt5 = dt**5
-            recipdt2 = 1._dp/dt2
-            recipdt3 = 1._dp/dt3
-        END IF
 
         !CALL cpu_time(time3)
         ! Predicted end-of-timestep positions and velocities (before snap and crackle are accounted for)
@@ -431,7 +425,7 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
                 dist3 = dist**3
                 dist5 = dist**5
                 accPred(:,i) = accPred(:,i) - ((m(j) * dr(:)) / dist3)
-                jrkPred(:,i) = jrkPred(:,i) + (m(j) * ((dv(:) / dist3) - ((3._dp * vdotr * dr(:)) / dist5)))
+                jrkPred(:,i) = jrkPred(:,i) - (m(j) * ((dv(:) / dist3) - ((3._dp * vdotr * dr(:)) / dist5)))
             END DO
         END DO
 
@@ -506,6 +500,11 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
         !advanceTot = advanceTot + (time2-time1)
         !CALL cpu_time(time1)
         
+        ! Setting acc and jrk for the next timestep equal to accPred and jrkPred on this timestep. This is fine as the snap and crackle corrections will not change acc
+        ! or jrk too much, and it saves a LOT of time over the course of the simulation
+        acc(:,:) = accPred(:,:)
+        jrk(:,:) = jrkPred(:,:)
+
         ! Checking for binaries - should be done every timestep rather than just whenever file writes occur
         DO i=1,n-1
             DO j=i+1,n
@@ -646,6 +645,7 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
             WRITE(16,*) Eerr, t*tunit
 
             IF ((ABS(Eerr) >= EerrLim) .OR. (t >= tLim)) THEN
+                WRITE(6,*) Eerr
                 EXIT ! End the simulation
             END IF
             tcount = tcount - tWrite
