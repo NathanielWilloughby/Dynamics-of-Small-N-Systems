@@ -37,12 +37,12 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
     REAL(dp), INTENT(IN) :: tunit, vunit
     INTEGER :: maxPower, nPossdts, sync, i, j, k, timestepNum, levels(1:n), trialLevel
     LOGICAL :: occupied
-    REAL(dp) :: tLim, tWrite, eta, EerrLim, desiredVirRat, dtBase, twopi, reciplog2, dtMin, closeThreshold
+    REAL(dp) :: tLim, tWrite, eta, EerrLim, desiredVirRat, dtBase, twopi, reciplog2, dtMin, closeThreshold, recip6
     REAL(dp) :: pos(1:ndims, 1:n), vel(1:ndims, 1:n), acc(1:ndims, 1:n), jrk(1:ndims, 1:n), snp(1:ndims, 1:n), crk(1:ndims, 1:n)
     REAL(dp) :: endPos(1:ndims, 1:n), endVel(1:ndims, 1:n), interPos(1:ndims, 1:n), interVel(1:ndims, 1:n), accPred(1:ndims, 1:n), jrkPred(1:ndims, 1:n)
     REAL(dp) :: comPos(1:ndims), comVel(1:ndims), m(1:n), Ek, Ep, E0, E, Eerr, virRat, mTot
-    REAL(dp) :: dist2, vmag2, amag2, jmag2, smag2, cmag2, dr(1:ndims), dist, dist3
-    REAL(dp) :: t, tcount, timeSinceLast(1:n), dtOpt, dtFrac
+    REAL(dp) :: dist2, vmag2, amag2, jmag2, smag2, cmag2, dr(1:ndims), dv(1:ndims), dist, dist3, dist5, vdotr
+    REAL(dp) :: t, tcount, timeSinceLast(1:n), dtOpt, dt, dt2, dt3
     REAL(dp) :: Ebin, rcrossv(1:3), Lbin2, mbin, ecc, sma, period, origDists(1:n), vmags(1:n)
     
 
@@ -56,17 +56,19 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
     OPEN(14, file='velocity_magnitudes.txt', status='replace')
     OPEN(15, file='energy_error.txt', status='replace')
     OPEN(16, file='binary_properties.txt', status='replace') ! Format is "object i, object j, eccentricity, distance, semi-major axis, period, time"
+    OPEN(17, file='diagnostics.txt', status='replace') ! For bugfixing
 
     ! Adjustable values (can be changed)
     tLim = 1.e2_dp / tunit
     tWrite = 1.e-1_dp / tunit
-    eta = 1.e-4_dp
-    EerrLim = 1.e-3_dp
+    eta = 1.e-5_dp
+    EerrLim = 1.e-5_dp
     desiredVirRat = 1._dp
-    dtBase = 1.e-5_dp ! Hardcoded for now but I may make it able to change based on the initial conditions at some point. It should NOT change for a given simulation
+    dtBase = 1.e-7_dp ! Hardcoded for now but I may make it able to change based on the initial conditions at some point. It should NOT change for a given simulation
                       ! while that simulation is running
     closeThreshold = 1.e-2_dp
     maxPower = 8
+    recip6 = 1._dp / 6._dp
 
     ! Constants (do not change these)
     twopi = 8._dp * ATAN(1._dp)
@@ -163,24 +165,33 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
     timestepNum = sync ! Starts at a fully synchronised timestep, could also start with timestepNum=0 but would need to change the first IF statement of the main DO loop
     timeSinceLast = 0._dp
 
-    ! Quickly getting initial timestep lengths for each object using just the acceleration
+    ! Quickly getting initial timestep lengths for each object using just the acceleration and jerk
     DO i=1,n
         acc(:,i) = 0._dp
+        jrk(:,i) = 0._dp
         DO j=1,n
             IF (i==j) CYCLE
             dist2 = 0._dp 
-            dr(:) = pos(k,i) - pos(k,j)
+            vdotr = 0._dp
+            dr(:) = pos(:,i) - pos(:,j)
+            dv(:) = vel(:,i) - vel(:,j)
             DO k=1,ndims
                 dist2 = dist2 + (dr(k)**2)
+                vdotr = vdotr + (dv(k) * dr(k))
             END DO
-            dist3 = dist2**1.5_dp
+            dist = SQRT(dist2)
+            dist3 = dist**3
+            dist5 = dist**5
             acc(:,i) = acc(:,i) - ((m(j) * dr(:)) / dist3)
+            jrk(:,i) = jrk(:,i) - (m(j) * ((dv(:) / dist3) - ((3._dp * vdotr * dr(:)) / dist5)))
         END DO
         amag2 = 0._dp
+        jmag2 = 0._dp
         DO k=1,ndims
             amag2 = amag2 + (acc(k,i)**2)
+            jmag2 = jmag2 + (jrk(k,i)**2)
         END DO
-        dtOpt = SQRT(eta / amag2)
+        dtOpt = eta * SQRT(amag2 / jmag2) ! eta * amag/jmag
         CALL timestep_length(nPossdts, maxPower, dtBase, dtOpt, levels(i)) ! No need to check whether a move to a given level is allowed as it this is just getting the
                                                                            ! initial timestep lengths for each object
     END DO
@@ -290,7 +301,7 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
                 E = Ek + Ep
                 Eerr = (E-E0)/E0
 
-                WRITE(6,*) Eerr, t*tunit
+                WRITE(6,*) Eerr, t*tunit, levels
                 WRITE(7,*) endPos(1,:)
                 WRITE(8,*) endPos(2,:)
                 WRITE(9,*) endPos(3,:)
@@ -308,7 +319,7 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
             END IF
         END IF
 
-        ! Interpolation (linear for now)
+        ! Interpolation - based on acceleration and jerk of each object
         DO i=1,n
             IF (timeSinceLast(i) == 0._dp) THEN
                 ! The values in pos and vel are only set to the end-of-previous-timestep positions and velocities for a given object when that object is
@@ -317,9 +328,11 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
                 interPos(:,i) = endPos(:,i)
                 interVel(:,i) = endVel(:,i)
             ELSE
-                dtFrac = timeSinceLast(i) / (2._dp ** levels(i))
-                interPos(:,i) = pos(:,i) + (dtFrac * (endPos(:,i) - pos(:,i)))
-                interVel(:,i) = vel(:,i) + (dtFrac * (endVel(:,i) - vel(:,i)))
+                dt = timeSinceLast(i)
+                dt2 = dt**2
+                dt3 = dt**3
+                interPos(:,i) = pos(:,i) + (vel(:,i) * dt) + (0.5_dp * acc(:,i) * dt2) + (recip6 * jrk(:,i) * dt3)
+                interVel(:,i) = vel(:,i) + (acc(:,i) * dt) + (0.5_dp * jrk(:,i) * dt2)
             END IF
 
             timeSinceLast(i) = timeSinceLast(i) + dtMin ! Increasing timeSinceLast for all objects here as it is not needed again this timestep
@@ -368,10 +381,11 @@ SUBROUTINE n_body_simulation(n, ndims, initialConditions, tunit, vunit)
                 smag2 = smag2 + (snp(k,i)**2)
                 cmag2 = cmag2 + (crk(k,i)**2)
             END DO
-            dtOpt = eta * (SQRT(amag2 * smag2) + jmag2)
+            dtOpt = eta * (SQRT(amag2 * smag2) + jmag2) ! This looks different to the Aarseth (1985) criterion but it does the exact same thing
             dtOpt = dtOpt / (SQRT(jmag2 * cmag2) + smag2)
             dtOpt = SQRT(dtOpt)
             CALL timestep_length(nPossdts, maxPower, dtBase, dtOpt, trialLevel)
+            WRITE(17,*) dtOpt, amag2, jmag2, smag2, cmag2
 
             ! Timestep length changing rules:
             ! Only change timestep length when the start of the next timestep of the target length synchronises with the start of the next timestep of current length
@@ -446,7 +460,7 @@ SUBROUTINE timestep(n, ndims, dtBase, level, levels, m, endPos, endVel, interPos
         acc(:,i) = 0._dp
         jrk(:,i) = 0._dp
         DO j=1,n
-            IF (i==j) CYCLE ! Object i should not contribute to the acceleration or jerk on object i
+            IF (i==j) CYCLE
             dr(:) = interPos(:,i) - interPos(:,j)
             dv(:) = interVel(:,i) - interVel(:,j)
             dist2 = 0._dp
@@ -459,11 +473,10 @@ SUBROUTINE timestep(n, ndims, dtBase, level, levels, m, endPos, endVel, interPos
             dist3 = dist**3
             dist5 = dist**5
             acc(:,i) = acc(:,i) - ((m(j) * dr(:)) / dist3)
-            jrk(:,i) = jrk(:,i) + (m(j) * ((dv(:) / dist3) - ((3._dp * vdotr * dr(:)) / dist5)))
+            jrk(:,i) = jrk(:,i) - (m(j) * ((dv(:) / dist3) - ((3._dp * vdotr * dr(:)) / dist5)))
         END DO
-
         ! Predicted positions and velocities (before snap and crackle are accounted for)
-        ! This can be in this DO loop because changing endPos and endVel does not cause this DO loop to not work as intended (unlike a later DO loop)
+        ! acc and jrk are assumed to take on the values of accPred and jrkPred from the previous timestep
         endPos(:,i) = endPos(:,i) + (endVel(:,i) * dt) + (0.5_dp * acc(:,i) * dt2) + (recip6 * jrk(:,i) * dt3)
         endVel(:,i) = endVel(:,i) + (acc(:,i) * dt) + (0.5_dp * jrk(:,i) * dt2) ! Velocity must be updated AFTER position
     END DO
@@ -476,8 +489,6 @@ SUBROUTINE timestep(n, ndims, dtBase, level, levels, m, endPos, endVel, interPos
         IF (levels(i) /= level) CYCLE
         accPred(:,i) = 0._dp
         jrkPred(:,i) = 0._dp
-        snp(:,i) = 0._dp
-        crk(:,i) = 0._dp
         DO j=1,n
             IF (i==j) CYCLE
             dist2 = 0._dp
@@ -500,19 +511,25 @@ SUBROUTINE timestep(n, ndims, dtBase, level, levels, m, endPos, endVel, interPos
             dist3 = dist**3
             dist5 = dist**5
             accPred(:,i) = accPred(:,i) - ((m(j) * dr(:)) / dist3)
-            jrkPred(:,i) = jrkPred(:,i) + (m(j) * ((dv(:) / dist3) - ((3._dp * vdotr * dr(:)) / dist5)))
+            jrkPred(:,i) = jrkPred(:,i) - (m(j) * ((dv(:) / dist3) - ((3._dp * vdotr * dr(:)) / dist5)))
         END DO
 
-        snp(:,i) = snp(:,i) - (recipdt2 * ((6._dp * (acc(:,i) - accPred(:,i))) + (dt * ((4._dp * jrk(:,i)) + (2._dp * jrkPred(:,i))))))
-        crk(:,i) = crk(:,i) + (recipdt3 * ((12._dp * (acc(:,i) - accPred(:,i))) + (6._dp * dt * (jrk(:,i) + jrkPred(:,i)))))
+        ! Note that snp and crk do not need to be reset to zero as they are not calculated through iteration
+        snp(:,i) = -1._dp * (recipdt2 * ((6._dp * (acc(:,i) - accPred(:,i))) + (dt * ((4._dp * jrk(:,i)) + (2._dp * jrkPred(:,i))))))
+        crk(:,i) = recipdt3 * ((12._dp * (acc(:,i) - accPred(:,i))) + (6._dp * dt * (jrk(:,i) + jrkPred(:,i))))
     END DO
 
     ! Correcting positions and velocities
+    ! Also updates acc and jrk so that they don't need to be recalculated repeatedly. It is safe to assume acc=accPred and jrk=jrkPred
+    ! Also updates snap so that the correct values are used to calculate timestep lengths. Would like to update crackle as well but this would need further derivatives
     ! This can't be in the above DO loop as the DO loop would not work as intended if endPos and endVel changed
     DO i=1,n
         IF (levels(i) /= level) CYCLE
         endPos(:,i) = endPos(:,i) + (recip24 * snp(:,i) * dt4) + (recip120 * crk(:,i) * dt5)
         endVel(:,i) = endVel(:,i) + (recip6 * snp(:,i) * dt3) + (recip24 * crk(:,i) * dt4)
+        !acc(:,i) = accPred(:,i)
+        !jrk(:,i) = jrkPred(:,i)
+        snp(:,i) = snp(:,i) + (crk(:,i) * dt)
     END DO
 
     RETURN
@@ -528,6 +545,7 @@ SUBROUTINE timestep_length(nPossdts, maxPower, dtBase, dtOpt, levelOpt)
     INTEGER :: i
     REAL(dp) :: dtRatio, reciplog2, exponent
 
+    reciplog2 = 1._dp / LOG(2._dp)
     dtRatio = dtOpt / dtBase
     exponent = LOG(dtRatio) * reciplog2 ! Base 2 logarithm of dtRatio
     
